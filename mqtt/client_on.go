@@ -34,7 +34,10 @@ func (c *client) on(event string, handler sobek.Callable) {
 	c.handlers.Store(event, handler)
 }
 
-func (c *client) fire(event string, args ...sobek.Value) bool {
+// fire queues the handler for event on the event loop and builds its arguments
+// there with args, which may be nil. fire runs on paho and async-operation
+// goroutines, and the sobek runtime must only be used from the event loop.
+func (c *client) fire(event string, args func(rt *sobek.Runtime) []sobek.Value) bool {
 	f, ok := c.handlers.Load(event)
 	if !ok {
 		return false
@@ -50,7 +53,12 @@ func (c *client) fire(event string, args ...sobek.Value) bool {
 	call := func() error {
 		c.log.WithField("event", event).Debug("Firing event handler")
 
-		_, err := fn(sobek.Undefined(), args...)
+		var values []sobek.Value
+		if args != nil {
+			values = args(c.vu.Runtime())
+		}
+
+		_, err := fn(sobek.Undefined(), values...)
 
 		return err
 	}
@@ -68,10 +76,6 @@ func (c *client) messageHandler(_ paho.Client, msg paho.Message) {
 		"topic":     msg.Topic(),
 		"messageID": msg.MessageID(),
 	}).Debug("Received MQTT message")
-
-	rt := c.vu.Runtime()
-
-	payload := rt.NewArrayBuffer(msg.Payload())
 
 	now := time.Now()
 	bytes := float64(len(msg.Payload()))
@@ -106,19 +110,21 @@ func (c *client) messageHandler(_ paho.Client, msg paho.Message) {
 
 	metrics.PushIfNotDone(c.vu.Context(), c.vu.State().Samples, samples)
 
-	c.fire("message", rt.ToValue(msg.Topic()), rt.ToValue(payload))
+	c.fire("message", func(rt *sobek.Runtime) []sobek.Value {
+		return []sobek.Value{rt.ToValue(msg.Topic()), rt.ToValue(rt.NewArrayBuffer(msg.Payload()))}
+	})
 }
 
 func (c *client) connectHandler(_ paho.Client) {
 	c.log.Debug("Connected to MQTT broker")
 
-	c.fire("connect")
+	c.fire("connect", nil)
 }
 
 func (c *client) reconnectHandler(_ paho.Client, _ *paho.ClientOptions) {
 	c.log.Debug("Reconnecting to MQTT broker")
 
-	c.fire("reconnect")
+	c.fire("reconnect", nil)
 }
 
 func (c *client) handleError(err error, method string, tags map[string]string, nv ...string) error {
@@ -128,7 +134,9 @@ func (c *client) handleError(err error, method string, tags map[string]string, n
 
 	wrapped := newMQTTError(err, method)
 
-	if c.fire("error", c.vu.Runtime().ToValue(wrapped)) {
+	if c.fire("error", func(rt *sobek.Runtime) []sobek.Value {
+		return []sobek.Value{rt.ToValue(wrapped)}
+	}) {
 		return nil
 	}
 
