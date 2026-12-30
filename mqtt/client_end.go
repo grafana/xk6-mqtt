@@ -16,7 +16,7 @@ func (c *client) end(opts *endOptions) error {
 
 	c.log.Debug("Disconnecting from MQTT broker")
 
-	c.fire("end")
+	c.fire("end", nil)
 
 	c.addCallMetrics("end", opts.Tags)
 
